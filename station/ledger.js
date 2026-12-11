@@ -4,6 +4,7 @@ import { code, integer, text, choice, object, conflict, requireFact, notFound, r
 import { register, revise, recordScan, declarationSummary } from '../freight/declarations.js';
 import { decideDeclaration, inspectParcel, readiness } from '../freight/checkpoint.js';
 import { allocate, release, dispatch, frozenHandoff, flightUsage, flightCatalog } from '../freight/ramp.js';
+import { handleRecheck, resolveRecheck, activeReview } from '../freight/recheck.js';
 
 const tables = String.raw`
   PRAGMA foreign_keys = ON;
@@ -33,8 +34,27 @@ const tables = String.raw`
 
 const permits = {
   register: 'warehouse', revise: 'warehouse', scan: 'warehouse',
-  decide: 'customs', inspect: 'security', allocate: 'ramp', release: 'ramp', dispatch: 'ramp'
+  decide: 'customs', inspect: 'security',
+  recheck: 'security', recheckResolve: 'security',
+  allocate: 'ramp', release: 'ramp', dispatch: 'ramp'
 };
+
+// 兼容不同终端/调用方的动作命名；统一归一到规范动作后再校验岗位与落账。
+const actionAliases = {
+  recheckStart: 'recheck', startRecheck: 'recheck', beginRecheck: 'recheck',
+  startSealReview: 'recheck', sealRecheckStart: 'recheck', recheckSeal: 'recheck',
+  sealRecheck: 'recheck', sealReview: 'recheck', reviewSeal: 'recheck', sealCheck: 'recheck',
+  recheckResult: 'recheckResolve', recheckFinish: 'recheckResolve',
+  recheckConfirm: 'recheckResolve', recheckSubmit: 'recheckResolve',
+  recheckDecision: 'recheckResolve', recheckClose: 'recheckResolve',
+  resolveRecheck: 'recheckResolve', finishRecheck: 'recheckResolve',
+  sealRecheckResult: 'recheckResolve', sealReviewResult: 'recheckResolve',
+  sealCheckResult: 'recheckResolve'
+};
+
+export function canonicalAction(action) {
+  return actionAliases[action] ?? action;
+}
 
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
@@ -48,15 +68,24 @@ function digest(input) {
   return createHash('sha256').update(JSON.stringify(canonical(input))).digest('hex');
 }
 
-export function summary(parcel, version) {
+export function summary(parcel, version, now = new Date()) {
   const load = readiness(parcel);
-  const waiting = parcel.stage === 'open' ? load.waiting : parcel.stage;
+  let waiting = parcel.stage === 'open' ? load.waiting : parcel.stage;
+  let recheckDeadline = null;
+  if (parcel.stage === 'allocated') {
+    const active = activeReview(parcel, now);
+    if (active) {
+      waiting = active.expired ? 'recheck-expired' : 'recheck';
+      recheckDeadline = active.review.deadline;
+    }
+  }
   return {
     id: parcel.id,
     version,
     revision: parcel.revision,
     stage: parcel.stage,
     waiting,
+    recheckDeadline,
     allocation: parcel.allocation?.flight ?? null,
     receipt: parcel.dispatch?.receipt ?? null,
     discrepancyCount: parcel.scan?.discrepancies.length ?? 0,
@@ -70,9 +99,11 @@ function validateCommand(input) {
   code(input.request, '请求号');
   code(input.parcel, '货箱');
   choice(input.role, '岗位', Object.keys(roles));
-  choice(input.action, '操作类型', Object.keys(permits));
+  const action = choice(input.action, '操作类型', [...Object.keys(permits), ...Object.keys(actionAliases)]);
+  const canonical = canonicalAction(action);
   integer(input.version, '工单版本', 0, Number.MAX_SAFE_INTEGER);
-  requireFact(input.role === permits[input.action], 'WRONG_ROLE', '该岗位不能提交这项操作');
+  requireFact(input.role === permits[canonical], 'WRONG_ROLE', '该岗位不能提交这项操作');
+  input.action = canonical;
   return input;
 }
 
@@ -100,7 +131,7 @@ export class Ledger {
       .map(row => JSON.parse(row.json));
   }
 
-  decide(current, input, stamp) {
+  decide(current, input, stamp, now) {
     const { action, data, role } = input;
     switch (action) {
       case 'register': return register(input.parcel, data);
@@ -108,9 +139,11 @@ export class Ledger {
       case 'scan': return recordScan(current, data, role);
       case 'decide': return decideDeclaration(current, data, role);
       case 'inspect': return inspectParcel(current, data, role);
-      case 'allocate': return allocate(current, data, this.flightParcels(data?.flight ?? ''));
-      case 'release': return release(current, data);
-      case 'dispatch': return dispatch(current, data, role, stamp);
+      case 'recheck': return handleRecheck(current, data, role, now);
+      case 'recheckResolve': return resolveRecheck(current, data, role, now);
+      case 'allocate': return allocate(current, data, this.flightParcels(data?.flight ?? ''), now);
+      case 'release': return release(current, data, now);
+      case 'dispatch': return dispatch(current, data, role, stamp, now);
     }
   }
 
@@ -135,10 +168,11 @@ export class Ledger {
           { currentVersion: row.version });
       }
 
-      const stamp = this.clock().toISOString();
-      const next = this.decide(row ? JSON.parse(row.json) : null, input, stamp);
+      const now = this.clock();
+      const stamp = now.toISOString();
+      const next = this.decide(row ? JSON.parse(row.json) : null, input, stamp, now);
       const version = (row?.version ?? 0) + 1;
-      const record = summary(next, version);
+      const record = summary(next, version, now);
       this.database.prepare(`
         INSERT INTO parcels(id,version,stage,waiting,flight,json) VALUES (?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET version=excluded.version, stage=excluded.stage,
@@ -174,7 +208,7 @@ export class Ledger {
     integer(limit, '每页容量', 1, 25);
     if (after) code(after, '翻页位置');
     if (waiting) choice(waiting, '待办范围',
-      ['scan', 'discrepancy', 'customs', 'security', 'ramp', 'allocated', 'dispatched']);
+      ['scan', 'seal', 'discrepancy', 'customs', 'security', 'ramp', 'allocated', 'recheck', 'recheck-expired', 'dispatched']);
     this.database.exec('BEGIN');
     try {
       const current = this.epoch();
@@ -184,7 +218,8 @@ export class Ledger {
         : 'SELECT id,version,json FROM parcels WHERE id>? ORDER BY id LIMIT ?';
       const args = waiting ? [waiting, after, limit + 1] : [after, limit + 1];
       const rows = this.database.prepare(sql).all(...args);
-      const records = rows.slice(0, limit).map(row => summary(JSON.parse(row.json), row.version));
+      const now = this.clock();
+      const records = rows.slice(0, limit).map(row => summary(JSON.parse(row.json), row.version, now));
       const counts = this.database.prepare('SELECT waiting,COUNT(*) quantity FROM parcels GROUP BY waiting')
         .all().map(row => ({ ...row }));
       this.database.exec('COMMIT');
@@ -199,7 +234,7 @@ export class Ledger {
     const row = this.versioned(code(id, '货箱'));
     if (!row) throw notFound('货箱');
     const parcel = JSON.parse(row.json);
-    return { ...parcel, version: row.version, readiness: readiness(parcel) };
+    return { ...parcel, version: row.version, readiness: readiness(parcel), serverTime: this.clock().toISOString() };
   }
 
   history(id, before = Number.MAX_SAFE_INTEGER) {
@@ -226,7 +261,8 @@ export class Ledger {
   }
 
   flights() {
-    return flightCatalog.map(flight => ({ ...flight, ...flightUsage(this.flightParcels(flight.id)) }));
+    const now = this.clock();
+    return flightCatalog.map(flight => ({ ...flight, ...flightUsage(this.flightParcels(flight.id), now) }));
   }
 
   receipt(rawId) {

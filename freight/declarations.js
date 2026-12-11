@@ -37,7 +37,9 @@ export function register(id, input) {
     decisions: {},
     inspection: null,
     allocation: null,
-    dispatch: null
+    dispatch: null,
+    rechecks: [],
+    sealBreach: null
   };
 }
 
@@ -56,6 +58,7 @@ export function revise(parcel, input) {
     scan: null,
     decisions: {},
     inspection: null,
+    sealBreach: null,
     revisionReason: reason
   };
 }

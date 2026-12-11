@@ -2,7 +2,8 @@ import { button, node, waitingNames } from '../components.js';
 
 const verbs = {
   register: '登记', revise: '更正申报', scan: '实扫', decide: '清单裁决',
-  inspect: '安检', allocate: '预留', release: '解除预留', dispatch: '交接'
+  inspect: '安检', recheck: '发起封签复核', recheckResolve: '封签复核结论',
+  allocate: '预留', release: '解除预留', dispatch: '交接'
 };
 
 const offices = { warehouse: '仓内', customs: '查验', security: '安检', ramp: '装载' };
@@ -14,8 +15,10 @@ function operationTitle(event) {
 function inputRows(evidence) {
   const titles = {
     seal: '封签', reason: '依据', grams: '实测总克重', flight: '航班', receipt: '承运回执',
-    id: '清单号', outcome: '结论', method: '安检方式'
+    id: '清单号', outcome: '结论', method: '安检方式', holdMinutes: '保留分钟',
+    deadline: '保留截止时点', sealVerdict: '封签核验', basis: '复核依据'
   };
+  const choiceText = { intact: '封签完好且与登记一致', damaged: '物理封签破损', mismatch: '封签与登记不符', pass: '通过', fail: '不通过' };
   const rows = [];
   for (const [key, value] of Object.entries(evidence)) {
     if (key === 'items') {
@@ -24,8 +27,10 @@ function inputRows(evidence) {
       }
     } else if (key === 'counts') {
       for (const count of value) rows.push('实扫 ' + count.id + ' · ' + count.units + ' 件');
+    } else if (value !== null && typeof value === 'object') {
+      rows.push((titles[key] ?? key) + ' · ' + JSON.stringify(value));
     } else {
-      rows.push((titles[key] ?? key) + ' · ' + value);
+      rows.push((titles[key] ?? key) + ' · ' + (choiceText[value] ?? value));
     }
   }
   return rows;

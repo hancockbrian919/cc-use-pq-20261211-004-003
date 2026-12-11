@@ -15,6 +15,8 @@ const roleFor = {
   scan: 'warehouse',
   decide: 'customs',
   inspect: 'security',
+  recheck: 'security',
+  recheckResolve: 'security',
   allocate: 'ramp',
   release: 'ramp',
   dispatch: 'ramp'
@@ -56,12 +58,19 @@ export function operator(ledger, prefix = 'REQ') {
     inspect(id, method);
   };
   const reserve = (id, flight = 'ZX-610') => submit(id, 'allocate', { flight });
+  const startRecheck = (id, data = { holdMinutes: 30, reason: '封签照片反光，现场无损复核' }) =>
+    submit(id, 'recheck', data);
+  const resolveRecheck = (id, data = { outcome: 'pass', sealVerdict: 'intact', basis: '原封签完好，编号与登记一致' }) =>
+    submit(id, 'recheckResolve', data);
   const handOver = (id, receipt, flight = 'ZX-610') => submit(id, 'dispatch', {
     seal: ledger.detail(id).seal,
     receipt,
     flight
   });
-  return { command, submit, box, scan, decide, inspect, prepare, reserve, handOver };
+  return {
+    command, submit, box, scan, decide, inspect, prepare, reserve,
+    startRecheck, resolveRecheck, handOver
+  };
 }
 
 export function refuses(action, errorCode, fields = {}) {

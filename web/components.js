@@ -1,12 +1,26 @@
 export const waitingNames = {
   scan: '待实扫',
+  seal: '待换封重扫',
   discrepancy: '实扫有差异',
   customs: '待清单查验',
   security: '待安检',
   ramp: '可预留',
   allocated: '已预留',
+  recheck: '复核保位中',
+  'recheck-expired': '复核已超时',
   dispatched: '已交接'
 };
+
+// 已预留货箱在复核保位期的队列/元信息状态；过期判断以详情返回的 serverTime 为锚。
+export function activeRecheck(parcel) {
+  return (parcel.rechecks ?? []).find(review => review.state === 'active') ?? null;
+}
+
+export function recheckExpired(review, parcel) {
+  if (!review) return false;
+  const now = parcel?.serverTime ? Date.parse(parcel.serverTime) : Date.now();
+  return Date.parse(review.deadline) <= now;
+}
 
 export function node(tag, value, className) {
   const element = document.createElement(tag);

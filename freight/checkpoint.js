@@ -45,6 +45,7 @@ export function inspectParcel(parcel, input, actor) {
 }
 
 export function readiness(parcel) {
+  if (parcel.sealBreach) return { ready: false, waiting: 'seal', pendingLines: parcel.items.length };
   if (!parcel.scan) return { ready: false, waiting: 'scan', pendingLines: parcel.items.length };
   if (parcel.scan.discrepancies.length) {
     return { ready: false, waiting: 'discrepancy', pendingLines: parcel.items.length };

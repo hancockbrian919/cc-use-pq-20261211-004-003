@@ -1,4 +1,4 @@
-import { button, node, request, waitingNames } from './components.js';
+import { button, node, request, waitingNames, activeRecheck, recheckExpired } from './components.js';
 
 const list = document.querySelector('#queue-list');
 const filter = document.querySelector('#filter');
@@ -85,8 +85,12 @@ function render(parcel) {
   heading.append(title, button('关闭', close));
   const tabs = node('div', undefined, 'tablist');
   const detail = node('div', undefined, 'detail');
+  const active = activeRecheck(parcel);
+  const metaWaiting = parcel.stage === 'open'
+    ? (parcel.readiness?.waiting ?? 'scan')
+    : active ? (recheckExpired(active, parcel) ? 'recheck-expired' : 'recheck') : parcel.stage;
   const meta = node('p',
-    waitingNames[parcel.stage === 'open' ? parcel.readiness.waiting : parcel.stage] + ' · 申报第 ' + parcel.revision + ' 版',
+    waitingNames[metaWaiting] + ' · 申报第 ' + parcel.revision + ' 版',
     'meta');
   const enabled = parcel.stage === 'dispatched' ? ['ramp', 'history'] : Object.keys(panels);
   for (const key of enabled) {
